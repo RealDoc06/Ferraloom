@@ -4,7 +4,8 @@
 //! repository.
 //!
 //!     horizon-release-sign verify --tag v2026.10.19 [--key <base64>] [--mldsa-key <base64>] [--publishing] <folder>
-//!     horizon-release-sign keygen [--mldsa65] --public-out key.pub | gh secret set RELEASE_SIGNING_KEY --env release
+//!     horizon-release-sign keygen --public-out key.pub | gh secret set RELEASE_SIGNING_KEY --env release
+//!     horizon-release-sign keygen --mldsa65 --public-out key.pub | gh secret set RELEASE_SIGNING_KEY_MLDSA65 --env release
 //!
 //! `verify` checks SHA256SUMS.sig (and SHA256SUMS.mldsa65.sig once an ML-DSA-65 key is pinned) and
 //! every file SHA256SUMS lists with the keys built in from release-keys.txt and
@@ -103,21 +104,24 @@ fn check_folder(args: &[String]) -> Result<(), String> {
             "{tag}: {PQ_SIGNATURE} not checked: no ML-DSA-65 key is pinned (release-keys-mldsa65.txt)"
         );
     }
+    // Publishing unchecked is only for before any key is listed: a pinned ML-DSA key alone still
+    // goes through verify, which refuses it (hybrid, never post-quantum alone).
+    let no_keys = keys.ed25519.is_empty() && keys.ml_dsa_65.is_empty();
     let listed = match std::fs::read_to_string(folder.join(SIGNATURE)) {
-        Ok(signature) if !keys.ed25519.is_empty() => {
+        Ok(signature) if !no_keys => {
             let signatures = Signatures {
                 ed25519: Some(&signature),
                 ml_dsa_65: pq_signature.as_deref(),
             };
             verify(&tag, &sums, signatures, &keys)?
         }
-        Ok(_) if publishing => {
+        Ok(_) if publishing && no_keys => {
             println!(
                 "::warning::{tag}: signed, but release-keys.txt lists no key yet, so launchers can't check it"
             );
             horizon_release_sign::parse_sums(&String::from_utf8_lossy(&sums))?
         }
-        Err(_) if publishing && keys.ed25519.is_empty() => {
+        Err(_) if publishing && no_keys => {
             println!(
                 "::warning::{tag}: published with {SUMS} but unsigned: release-keys.txt lists no key yet"
             );

@@ -2,6 +2,7 @@
 # constructors use its built-in rustls-on-ring config, which has no ML-KEM.
 disallowed-methods = [
     { path = "ureq::AgentBuilder::new", reason = "use horizon_https::agent_builder()" },
+    { path = "ureq::Agent::new", reason = "use horizon_https::agent_builder().build()" },
     { path = "ureq::agent", reason = "use horizon_https::agent_builder().build()" },
     { path = "ureq::builder", reason = "use horizon_https::agent_builder()" },
     { path = "ureq::get", reason = "use horizon_https::agent_builder().build().get()" },

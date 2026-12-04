@@ -110,6 +110,14 @@ fn unsigned_releases_go_out_only_until_a_key_is_listed() {
         trusted_keys().ed25519.is_empty()
     );
     assert!(!verify(&dir, &[]).status.success());
+    // An ML-DSA key alone is still a listed key: no unsigned release goes out past it.
+    let (pq, _) = PqSigningKey::generate().unwrap();
+    let pq = pq.public_base64();
+    assert!(
+        !verify(&dir, &["--publishing", "--mldsa-key", &pq])
+            .status
+            .success()
+    );
     std::fs::remove_dir_all(dir).unwrap();
 }
 
