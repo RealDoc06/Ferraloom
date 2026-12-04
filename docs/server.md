@@ -111,7 +111,7 @@ space; CI runs it on every pull request.
 ```
 
 `horizon-server` (`crates/horizon-server`) is the only program an owner runs. It depends on
-`horizon-server-files` and `horizon-release-sign`, plus `serde`, `toml`, `toml_edit`, `ureq` and `zip`, and no
+`horizon-server-files`, `horizon-release-sign` and `horizon-https`, plus `serde`, `toml`, `toml_edit`, `ureq` and `zip`, and no
 game code. It runs the engine as a child process.
 
 The supervisor/engine split stays, for these reasons:
@@ -381,8 +381,8 @@ runtime or new dependency. Server-sent events can replace the polling later if a
   `update`:
   1. downloads the newest stable release's archive for this computer (`--version`
      picks another, a beta included) and checks it against the release's SHA256SUMS, whose Ed25519 signature
-     must check with a key built into `horizon-server` (docs/release-flow.md, "Signed checksums"): an unsigned
-     or tampered release is refused;
+     (and ML-DSA-65 signature, once a key for it is pinned) must check with a key built into `horizon-server`
+     (docs/release-flow.md, "Signed checksums"): an unsigned or tampered release is refused;
   2. unpacks it into `<dir>/releases/<tag>`, beside the others, with its game files linked to
      `<dir>/game-files` as the installers do;
   3. stops the game, backs up the world (`backups/<time>-before-<tag>.zip`), records the release in use in

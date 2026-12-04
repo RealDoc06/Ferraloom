@@ -3,6 +3,11 @@
 //! Every release carries `SHA256SUMS` (`sha256sum`'s format, `<hex>  <file>` per line) and
 //! `SHA256SUMS.sig`: one base64 Ed25519 signature per line, each over `horizon release <tag>\n`
 //! followed by SHA256SUMS's bytes, so a signed list can't be passed off under another tag.
+//! Releases signed once the ML-DSA-65 key (FIPS 204) is set also carry `SHA256SUMS.mldsa65.sig`,
+//! the same message signed post-quantum. It sits beside the Ed25519 file, which stays as it was,
+//! so builds from before it keep checking new releases. Once `release-keys-mldsa65.txt` pins a key
+//! a download needs both signatures (a hybrid: forging it takes breaking Ed25519 and ML-DSA);
+//! while it pins none, Ed25519 alone decides, as before.
 //! release.yml signs with the key(s) in the `release` environment's secrets
 //! (tools/ci/sign_release.sh, OpenSSL only); `horizon-server update` checks a
 //! download against the public keys built in from `release-keys.txt` before installing it, and
@@ -13,31 +18,80 @@
 //! began), so they stay installable for a rollback without trusting
 //! whatever GitHub serves for them later.
 
+use aws_lc_rs::signature::{KeyPair as _, ML_DSA_65, ML_DSA_65_SIGNING, PqdsaKeyPair};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use ring::signature::{ED25519, Ed25519KeyPair, KeyPair, UnparsedPublicKey};
 
 /// The checksum list's asset name.
 pub const SUMS: &str = "SHA256SUMS";
-/// Its signatures' asset name.
+/// Its Ed25519 signatures' asset name.
 pub const SIGNATURE: &str = "SHA256SUMS.sig";
+/// Its ML-DSA-65 signatures' asset name.
+pub const PQ_SIGNATURE: &str = "SHA256SUMS.mldsa65.sig";
 
 const KEYS: &str = include_str!("../release-keys.txt");
+const PQ_KEYS: &str = include_str!("../release-keys-mldsa65.txt");
 const LEGACY: &str = include_str!("../legacy-releases.txt");
 
 /// An Ed25519 public key.
 pub type PublicKey = [u8; 32];
+/// An ML-DSA-65 public key: its 1952 raw bytes.
+pub type PqPublicKey = Vec<u8>;
+const PQ_PUBLIC_KEY_LEN: usize = 1952;
 
-/// The public keys built in: those in `release-keys.txt`. A file that doesn't parse gives none,
-/// so every download is refused rather than trusted (a test keeps the file valid).
-pub fn trusted_keys() -> Vec<PublicKey> {
-    parse_keys(KEYS).unwrap_or_default()
+/// The keys a release is checked with. Ed25519 is always needed; ML-DSA-65 too once one is pinned.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Keys {
+    pub ed25519: Vec<PublicKey>,
+    pub ml_dsa_65: Vec<PqPublicKey>,
+}
+
+/// A release's signature files, as text, None for one it doesn't carry.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Signatures<'a> {
+    pub ed25519: Option<&'a str>,
+    pub ml_dsa_65: Option<&'a str>,
+}
+
+/// The public keys built in: `release-keys.txt` and `release-keys-mldsa65.txt`. An Ed25519 file
+/// that doesn't parse gives no key, so every download is refused rather than trusted; an ML-DSA
+/// file that doesn't parse gives one no signature matches, for the same reason (a test keeps
+/// both files valid).
+pub fn trusted_keys() -> Keys {
+    Keys {
+        ed25519: parse_keys(KEYS).unwrap_or_default(),
+        ml_dsa_65: parse_pq_keys(PQ_KEYS).unwrap_or_else(|_| vec![Vec::new()]),
+    }
+}
+
+/// The ML-DSA-65 keys in a keys file: one base64 raw public key per line, `#` comments skipped.
+pub fn parse_pq_keys(text: &str) -> Result<Vec<PqPublicKey>, String> {
+    key_lines(text)
+        .map(|line| {
+            let bytes = STANDARD
+                .decode(line)
+                .map_err(|e| format!("{line:.16}...: not base64 ({e})"))?;
+            if bytes.len() == PQ_PUBLIC_KEY_LEN {
+                Ok(bytes)
+            } else {
+                Err(format!(
+                    "{line:.16}...: not a {PQ_PUBLIC_KEY_LEN}-byte ML-DSA-65 public key"
+                ))
+            }
+        })
+        .collect()
+}
+
+/// A keys file's key lines: blank lines and `#` comments skipped.
+fn key_lines(text: &str) -> impl Iterator<Item = &str> {
+    text.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
 }
 
 /// The keys in a keys file: one base64 key per line; blank lines and `#` comments are skipped.
 pub fn parse_keys(text: &str) -> Result<Vec<PublicKey>, String> {
-    text.lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+    key_lines(text)
         .map(|line| {
             let bytes = STANDARD
                 .decode(line)
@@ -46,6 +100,15 @@ pub fn parse_keys(text: &str) -> Result<Vec<PublicKey>, String> {
                 .map_err(|_| format!("{line}: not a 32-byte Ed25519 public key"))
         })
         .collect()
+}
+
+/// Whether `valid` holds for a line of a signature file (base64, one signature per line).
+fn any_line(signatures: Option<&str>, valid: impl Fn(&[u8]) -> bool) -> bool {
+    signatures
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| STANDARD.decode(line.trim()).ok())
+        .any(|signature| valid(&signature))
 }
 
 /// What a signature covers: the tag, then the checksum list.
@@ -80,34 +143,48 @@ pub fn parse_sums(text: &str) -> Result<Vec<(String, String)>, String> {
         .collect()
 }
 
-/// Checks that one of `keys` signed `sums` for `tag`, and returns the list.
+/// Checks that one of `keys.ed25519` signed `sums` for `tag`, and one of `keys.ml_dsa_65` too when
+/// any is pinned, and returns the list. With no ML-DSA key pinned its signature is not read.
 pub fn verify(
     tag: &str,
     sums: &[u8],
-    signature: &str,
-    keys: &[PublicKey],
+    signatures: Signatures,
+    keys: &Keys,
 ) -> Result<Vec<(String, String)>, String> {
-    if keys.is_empty() {
+    if keys.ed25519.is_empty() {
         return Err(
             "This build has no release key built in, so it can't check downloads: none are installed."
                 .into(),
         );
     }
     let message = message(tag, sums);
-    let signed = signature
-        .lines()
-        .filter_map(|line| STANDARD.decode(line.trim()).ok())
-        .any(|signature| {
-            keys.iter().any(|key| {
-                UnparsedPublicKey::new(&ED25519, key)
-                    .verify(&message, &signature)
-                    .is_ok()
-            })
-        });
-    if !signed {
+    let ed25519 = any_line(signatures.ed25519, |signature| {
+        keys.ed25519.iter().any(|key| {
+            UnparsedPublicKey::new(&ED25519, key)
+                .verify(&message, signature)
+                .is_ok()
+        })
+    });
+    if !ed25519 {
         return Err(format!(
             "{tag}'s signature doesn't match Horizon's release key, so it was not installed. \
              The download may have been tampered with: please report it on Discord or GitHub."
+        ));
+    }
+    let ml_dsa_65 = || {
+        any_line(signatures.ml_dsa_65, |signature| {
+            keys.ml_dsa_65.iter().any(|key| {
+                aws_lc_rs::signature::UnparsedPublicKey::new(&ML_DSA_65, key)
+                    .verify(&message, signature)
+                    .is_ok()
+            })
+        })
+    };
+    if !keys.ml_dsa_65.is_empty() && !ml_dsa_65() {
+        return Err(format!(
+            "{tag}'s post-quantum signature ({PQ_SIGNATURE}) is missing or doesn't match Horizon's \
+             release key, so it was not installed. The download may have been tampered with: \
+             please report it on Discord or GitHub."
         ));
     }
     let text = std::str::from_utf8(sums).map_err(|_| format!("{SUMS} is not text"))?;
@@ -125,22 +202,23 @@ pub fn is_nightly(tag: &str) -> bool {
 }
 
 /// The signed SHA-256 of `asset` in release `tag`, or why the download must be refused.
-/// `sums` and `signature` are the release's SHA256SUMS and SHA256SUMS.sig, None when it has none.
+/// `sums` and `signatures` are the release's SHA256SUMS and its signature files, None for one it
+/// doesn't carry.
 /// A nightly is never a release: its tags are refused here, whatever their signature
 /// ([`nightly_digest`] checks those).
 pub fn signed_digest(
     tag: &str,
     asset: &str,
     sums: Option<&[u8]>,
-    signature: Option<&str>,
-    keys: &[PublicKey],
+    signatures: Signatures,
+    keys: &Keys,
 ) -> Result<String, String> {
     if is_nightly(tag) {
         return Err(format!(
             "{tag} is a Nightly build: only a launcher with Nightly turned on installs it."
         ));
     }
-    digest_in(tag, tag, asset, sums, signature, keys)
+    digest_in(tag, tag, asset, sums, signatures, keys)
 }
 
 /// The signed SHA-256 of `asset` in the nightly build: its checksums must be signed for the
@@ -148,28 +226,28 @@ pub fn signed_digest(
 pub fn nightly_digest(
     asset: &str,
     sums: Option<&[u8]>,
-    signature: Option<&str>,
-    keys: &[PublicKey],
+    signatures: Signatures,
+    keys: &Keys,
 ) -> Result<String, String> {
-    digest_in(NIGHTLY, "The Nightly build", asset, sums, signature, keys)
+    digest_in(NIGHTLY, "The Nightly build", asset, sums, signatures, keys)
 }
 
-/// `asset`'s SHA-256 in `sums`, once one of `keys` is found to have signed them for `signed_for`;
+/// `asset`'s SHA-256 in `sums`, once `keys` are found to have signed them for `signed_for` ([`verify`]);
 /// `name` says which build in messages.
 fn digest_in(
     signed_for: &str,
     name: &str,
     asset: &str,
     sums: Option<&[u8]>,
-    signature: Option<&str>,
-    keys: &[PublicKey],
+    signatures: Signatures,
+    keys: &Keys,
 ) -> Result<String, String> {
-    let (Some(sums), Some(signature)) = (sums, signature) else {
+    let (Some(sums), Some(_)) = (sums, signatures.ed25519) else {
         return Err(format!(
             "{name} is not signed, and Horizon installs only signed releases: pick a newer version."
         ));
     };
-    verify(signed_for, sums, signature, keys)?
+    verify(signed_for, sums, signatures, keys)?
         .into_iter()
         .find(|(n, _)| n == asset)
         .map(|(_, hex)| hex)
@@ -299,9 +377,60 @@ impl SigningKey {
     }
 }
 
+/// A private ML-DSA-65 key: `keygen --mldsa65` makes them, and tests sign with them (releases are
+/// signed by OpenSSL 3.5+ in tools/ci/sign_release.sh, from the same PKCS#8 document).
+pub struct PqSigningKey(PqdsaKeyPair);
+
+impl PqSigningKey {
+    /// A new key, and its PKCS#8 document in base64 (what the secret holds).
+    pub fn generate() -> Result<(Self, String), String> {
+        let key = PqdsaKeyPair::generate(&ML_DSA_65_SIGNING)
+            .map_err(|_| "no randomness to make a key with".to_string())?;
+        let document = key
+            .to_pkcs8v1()
+            .map_err(|_| "the new key doesn't serialize".to_string())?;
+        Ok((Self(key), STANDARD.encode(document.as_ref())))
+    }
+
+    pub fn public(&self) -> PqPublicKey {
+        self.0.public_key().as_ref().to_vec()
+    }
+
+    /// The public key in base64, as release-keys-mldsa65.txt lists it.
+    pub fn public_base64(&self) -> String {
+        STANDARD.encode(self.public())
+    }
+
+    /// A signature line for SHA256SUMS.mldsa65.sig.
+    pub fn sign(&self, tag: &str, sums: &[u8]) -> String {
+        let mut signature = vec![0; ML_DSA_65_SIGNING.signature_len()];
+        let len = self
+            .0
+            .sign(&message(tag, sums), &mut signature)
+            .expect("ML-DSA-65 signs any message");
+        STANDARD.encode(&signature[..len])
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Keys with no ML-DSA key pinned: Ed25519 alone decides.
+    fn classical(keys: &[PublicKey]) -> Keys {
+        Keys {
+            ed25519: keys.to_vec(),
+            ml_dsa_65: Vec::new(),
+        }
+    }
+
+    /// An Ed25519 signature file and no other.
+    fn only(signature: &str) -> Signatures<'_> {
+        Signatures {
+            ed25519: Some(signature),
+            ml_dsa_65: None,
+        }
+    }
 
     fn signed(tag: &str) -> (SigningKey, String, String) {
         let (key, _) = SigningKey::generate().unwrap();
@@ -316,6 +445,7 @@ mod tests {
     #[test]
     fn the_built_in_keys_file_parses() {
         assert!(parse_keys(KEYS).is_ok());
+        assert!(parse_pq_keys(PQ_KEYS).is_ok());
     }
 
     #[test]
@@ -353,8 +483,8 @@ mod tests {
             "v2026.10.19",
             "horizon-windows-x64.zip",
             Some(sums.as_bytes()),
-            Some(&signature),
-            &[key.public()],
+            only(&signature),
+            &classical(&[key.public()]),
         );
         assert_eq!(digest, Ok(sha256_hex(b"windows")));
         assert!(check("x", &sha256_hex(b"windows"), &sha256_hex(b"windows")).is_ok());
@@ -366,58 +496,61 @@ mod tests {
     #[test]
     fn nightly_and_release_signatures_never_pass_for_each_other() {
         let (nightly, sums, signature) = signed(NIGHTLY);
-        let keys = [nightly.public()];
+        let keys = classical(&[nightly.public()]);
         let asset = "horizon-windows-x64.zip";
-        let digest = nightly_digest(asset, Some(sums.as_bytes()), Some(&signature), &keys);
+        let digest = nightly_digest(asset, Some(sums.as_bytes()), only(&signature), &keys);
         assert_eq!(digest, Ok(sha256_hex(b"windows")));
         // Served under a release's tag: the message names the nightly channel, not v0.2.81.
         for tag in ["v0.2.81", "v2026.10.28", "0.2.81"] {
             let as_release =
-                signed_digest(tag, asset, Some(sums.as_bytes()), Some(&signature), &keys);
+                signed_digest(tag, asset, Some(sums.as_bytes()), only(&signature), &keys);
             assert!(as_release.is_err(), "{tag} took a nightly's signature");
         }
         // Asked for by a nightly tag on the release channel: refused before any signature is read.
         for tag in [NIGHTLY, "nightly-2026-10-27"] {
-            let err = signed_digest(tag, asset, Some(sums.as_bytes()), Some(&signature), &keys);
+            let err = signed_digest(tag, asset, Some(sums.as_bytes()), only(&signature), &keys);
             assert!(err.unwrap_err().contains("Nightly build"), "{tag}");
         }
         // A release's signed list replayed as tonight's nightly.
         let (release, sums, signature) = signed("v0.2.81");
-        let keys = [release.public()];
-        assert!(nightly_digest(asset, Some(sums.as_bytes()), Some(&signature), &keys).is_err());
-        assert!(nightly_digest(asset, Some(sums.as_bytes()), None, &keys).is_err());
+        let keys = classical(&[release.public()]);
+        assert!(nightly_digest(asset, Some(sums.as_bytes()), only(&signature), &keys).is_err());
+        let unsigned = Signatures::default();
+        assert!(nightly_digest(asset, Some(sums.as_bytes()), unsigned, &keys).is_err());
         assert!(is_nightly("nightly-2026-10-27") && !is_nightly("v0.2.81"));
     }
 
     #[test]
     fn tampering_is_refused() {
         let (key, sums, signature) = signed("v2026.10.19");
-        let keys = [key.public()];
+        let keys = classical(&[key.public()]);
+        let signature = only(&signature);
         // Another tag: an old signed list replayed for a new release.
-        assert!(verify("v2026.10.20", sums.as_bytes(), &signature, &keys).is_err());
+        assert!(verify("v2026.10.20", sums.as_bytes(), signature, &keys).is_err());
         // A changed checksum.
         let changed = sums.replacen(&sha256_hex(b"linux"), &sha256_hex(b"evil"), 1);
-        assert!(verify("v2026.10.19", changed.as_bytes(), &signature, &keys).is_err());
+        assert!(verify("v2026.10.19", changed.as_bytes(), signature, &keys).is_err());
         // Another key.
         let (other, _) = SigningKey::generate().unwrap();
         assert!(
             verify(
                 "v2026.10.19",
                 sums.as_bytes(),
-                &signature,
-                &[other.public()]
+                signature,
+                &classical(&[other.public()])
             )
             .is_err()
         );
         // No signature, no keys, an asset that isn't listed.
-        let none = signed_digest("v2026.10.19", "a", None, None, &keys).unwrap_err();
+        let none =
+            signed_digest("v2026.10.19", "a", None, Signatures::default(), &keys).unwrap_err();
         assert!(none.contains("not signed"), "{none}");
-        assert!(verify("v2026.10.19", sums.as_bytes(), &signature, &[]).is_err());
+        assert!(verify("v2026.10.19", sums.as_bytes(), signature, &Keys::default()).is_err());
         let missing = signed_digest(
             "v2026.10.19",
             "horizon-macos-arm64.zip",
             Some(sums.as_bytes()),
-            Some(&signature),
+            signature,
             &keys,
         );
         assert!(missing.unwrap_err().contains("not in"));
@@ -429,9 +562,62 @@ mod tests {
         let (old, sums, old_line) = signed("v1");
         let (new, _) = SigningKey::generate().unwrap();
         let both = format!("{old_line}{}\n", new.sign("v1", sums.as_bytes()));
-        assert!(verify("v1", sums.as_bytes(), &both, &[old.public()]).is_ok());
-        assert!(verify("v1", sums.as_bytes(), &both, &[new.public()]).is_ok());
-        assert!(verify("v1", sums.as_bytes(), "garbage\n\n", &[old.public()]).is_err());
+        let sums = sums.as_bytes();
+        assert!(verify("v1", sums, only(&both), &classical(&[old.public()])).is_ok());
+        assert!(verify("v1", sums, only(&both), &classical(&[new.public()])).is_ok());
+        assert!(verify("v1", sums, only("garbage\n\n"), &classical(&[old.public()])).is_err());
+    }
+
+    /// Once an ML-DSA-65 key is pinned a release needs both signatures; until then the Ed25519
+    /// one alone passes, with or without an ML-DSA file beside it.
+    #[test]
+    fn a_pinned_ml_dsa_key_requires_both_signatures() {
+        let (key, sums, ed25519) = signed("v2026.12.04");
+        let (pq, _) = PqSigningKey::generate().unwrap();
+        let ml_dsa_65 = pq.sign("v2026.12.04", sums.as_bytes()) + "\n";
+        let sums = sums.as_bytes();
+        let hybrid = Keys {
+            ed25519: vec![key.public()],
+            ml_dsa_65: vec![pq.public()],
+        };
+        let both = Signatures {
+            ed25519: Some(&ed25519),
+            ml_dsa_65: Some(&ml_dsa_65),
+        };
+        assert!(verify("v2026.12.04", sums, both, &hybrid).is_ok());
+        // Classical only: refused once a key is pinned, accepted while none is.
+        let pq_missing = verify("v2026.12.04", sums, only(&ed25519), &hybrid).unwrap_err();
+        assert!(pq_missing.contains(PQ_SIGNATURE), "{pq_missing}");
+        assert!(
+            verify(
+                "v2026.12.04",
+                sums,
+                only(&ed25519),
+                &classical(&[key.public()])
+            )
+            .is_ok()
+        );
+        assert!(verify("v2026.12.04", sums, both, &classical(&[key.public()])).is_ok());
+        // A tampered ML-DSA signature, or one by another key, or for another tag.
+        let mut bytes = STANDARD.decode(ml_dsa_65.trim()).unwrap();
+        bytes[100] ^= 1;
+        let tampered = STANDARD.encode(bytes);
+        let (other, _) = PqSigningKey::generate().unwrap();
+        let by_other = other.sign("v2026.12.04", sums);
+        let other_tag = pq.sign("v2026.12.05", sums);
+        for bad in [&tampered, &by_other, &other_tag] {
+            let signatures = Signatures {
+                ed25519: Some(&ed25519),
+                ml_dsa_65: Some(bad),
+            };
+            assert!(verify("v2026.12.04", sums, signatures, &hybrid).is_err());
+        }
+        // A good ML-DSA signature never stands in for a missing Ed25519 one: hybrid, not PQ-only.
+        let pq_only = Signatures {
+            ed25519: None,
+            ml_dsa_65: Some(&ml_dsa_65),
+        };
+        assert!(verify("v2026.12.04", sums, pq_only, &hybrid).is_err());
     }
 
     #[test]
@@ -449,6 +635,13 @@ mod tests {
         assert!(parse_keys("AAAA\n").is_err());
         let error = SigningKey::from_base64("bm90IGEga2V5").err().unwrap();
         assert!(!error.contains("bm90"));
+        let (pq, _) = PqSigningKey::generate().unwrap();
+        assert_eq!(
+            parse_pq_keys(&format!("# comment\n\n{}\n", pq.public_base64())),
+            Ok(vec![pq.public()])
+        );
+        // An Ed25519 key is not an ML-DSA-65 one.
+        assert!(parse_pq_keys(&key.public_base64()).is_err());
     }
 
     #[test]

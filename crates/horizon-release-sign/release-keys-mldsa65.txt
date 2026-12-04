@@ -1,0 +1,6 @@
+# The ML-DSA-65 (FIPS 204) public keys Horizon's releases are signed with alongside Ed25519 (docs/security.md,
+# "Signed updates"): one base64 raw public key (1952 bytes) per line. While this file lists none, releases are
+# checked with release-keys.txt alone. Once it lists one, a download needs SHA256SUMS.mldsa65.sig signed by a key
+# here as well as SHA256SUMS.sig signed by a key in release-keys.txt.
+# The private key exists only as the RELEASE_SIGNING_KEY_MLDSA65 secret of the repository's `release` environment.
+# Pin a key only once that secret is set: from then on a release without the signature fails to publish.

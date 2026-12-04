@@ -313,7 +313,19 @@ ever published: tags only count up. The pre-releases of Horizon's old Alpha chan
 
 Every release carries `SHA256SUMS` (the archives' SHA-256, `sha256sum`'s format) and
 `SHA256SUMS.sig`: one base64 Ed25519 signature per line over `horizon release <tag>\n` followed by SHA256SUMS,
-so a signed list can't be reused under another tag.
+so a signed list can't be reused under another tag. Once the `RELEASE_SIGNING_KEY_MLDSA65` secret is set, releases
+also carry `SHA256SUMS.mldsa65.sig`, the same message signed with ML-DSA-65 (FIPS 204, post-quantum). The Ed25519
+file stays exactly as it was, so servers built before the ML-DSA signature keep checking new releases.
+
+- **Hybrid, never post-quantum alone.** `crates/horizon-release-sign/release-keys-mldsa65.txt` pins the ML-DSA-65
+  public keys. While it pins none, Ed25519 alone decides, as before. Once it pins one, a download needs both
+  signatures, so forging one takes breaking Ed25519 and ML-DSA. Pin the key only after its secret is set: from
+  then on a release without the signature fails in the publish job instead of going out.
+- The `sign` job runs on `ubuntu-26.04`, whose OpenSSL (3.5) signs with ML-DSA. Without the secret it signs with
+  Ed25519 alone and logs `RELEASE_SIGNING_KEY_MLDSA65 is not set`. With the secret and an OpenSSL that can't use
+  it, it fails.
+- Making the key: `tools/ci/new_release_key.sh RELEASE_SIGNING_KEY_MLDSA65`, then pin the printed public key in
+  release-keys-mldsa65.txt by pull request.
 
 - A `sign` job of its own makes them: `tools/ci/sign_release.sh` runs the runner's `sha256sum` and OpenSSL and
   nothing else. It is the only job that holds the private key, the `RELEASE_SIGNING_KEY` secret of the
