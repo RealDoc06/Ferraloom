@@ -108,4 +108,4 @@ Deprecations and breaking changes are in bold. The release notes of the game rel
 | Server control API | stable | `/api/v1` |
 | `horizon-graphics.txt`, `horizon-extras.txt`, `horizon-mods.txt` | preview | none |
 | `SHA256SUMS` and `SHA256SUMS.sig` | stable | |
-| `SHA256SUMS.mldsa65.sig` | stable | added beside `SHA256SUMS.sig`, which is unchanged |
+| `SHA256SUMS.mldsa65.sig` | preview | added beside `SHA256SUMS.sig`, which is unchanged; stable after a line of real use |

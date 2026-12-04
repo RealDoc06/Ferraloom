@@ -107,7 +107,7 @@ fn unsigned_releases_go_out_only_until_a_key_is_listed() {
     let dir = folder("unsigned");
     assert_eq!(
         verify(&dir, &["--publishing"]).status.success(),
-        trusted_keys().ed25519.is_empty()
+        trusted_keys().ed25519.is_empty() && trusted_keys().ml_dsa_65.is_empty()
     );
     assert!(!verify(&dir, &[]).status.success());
     // An ML-DSA key alone is still a listed key: no unsigned release goes out past it.

@@ -11,7 +11,7 @@ entry names its version field, its documentation and its level ([stability.md](s
 | Mods turned on | `horizon-mods.txt` | none | preview | [mods.md](../mods.md#running-mods-on-a-server) |
 | Server settings | `server.toml` | its keys | stable | [server-reference.md](server-reference.md) |
 | Control endpoints | `.horizon/api.json` | none | preview | [server-reference.md](server-reference.md) |
-| Release checksums | `SHA256SUMS`, `SHA256SUMS.sig` on releases since signing began (#1011); `SHA256SUMS.mldsa65.sig` once the ML-DSA-65 key is set | the signed text names the tag | stable | [security.md](../security.md) |
+| Release checksums | `SHA256SUMS`, `SHA256SUMS.sig` on releases since signing began (#1011); `SHA256SUMS.mldsa65.sig` (preview) once the ML-DSA-65 key is set | the signed text names the tag | stable | [security.md](../security.md) |
 | Worlds | the world folder | vanilla 26.3's (`DataVersion`) | vanilla's | [world-data.md](../world-data.md) |
 
 Worlds are vanilla's format, so any tool that reads a 26.3 world reads a Horizon world; Horizon adds itself to

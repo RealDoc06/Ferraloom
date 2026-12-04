@@ -337,8 +337,9 @@ file stays exactly as it was, so servers built before the ML-DSA signature keep 
   needs to read it.
 - The publish job then checks the signature the way `horizon-server update` does (`horizon-release-sign verify --publishing`,
   crates/horizon-release-sign), against the public keys built in from
-  `crates/horizon-release-sign/release-keys.txt`. While that file lists no key, releases go out with SHA256SUMS
-  alone and a warning (today's releases keep working). Once it lists one, a missing secret or a key it doesn't
+  `crates/horizon-release-sign/release-keys.txt` (and release-keys-mldsa65.txt). While neither file lists a key,
+  releases go out with SHA256SUMS alone and a warning (today's releases keep working); an ML-DSA key alone doesn't
+  count, since a release always needs Ed25519. Once a key is listed, a missing secret or a key it doesn't
   list fails the release before anything is published, instead of publishing something servers would refuse.
 - Making the key: `tools/ci/new_release_key.sh` pipes a new key from `horizon-release-sign keygen` straight into
   `gh secret set RELEASE_SIGNING_KEY --env release` and prints only the public key, which then goes into
