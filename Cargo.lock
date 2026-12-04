@@ -999,6 +999,7 @@ dependencies = [
 name = "horizon-https"
 version = "0.1.0"
 dependencies = [
+ "aws-lc-rs",
  "rustls",
  "ureq",
  "webpki-roots 1.0.10",

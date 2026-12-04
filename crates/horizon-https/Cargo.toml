@@ -11,6 +11,9 @@ ureq = { version = "2", default-features = false, features = ["tls"] }
 # aws-lc-rs, not ureq's built-in ring config: ring has no ML-KEM. prefer-post-quantum puts X25519MLKEM768 first.
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
 webpki-roots = "1"
+# Only for its feature: the Windows release runners have no NASM, and without prebuilt objects aws-lc-sys
+# can't build for x86_64 Windows (used only there, and only when NASM is missing).
+aws-lc-rs = { version = "1.19", features = ["prebuilt-nasm"] }
 
 [lints]
 workspace = true
