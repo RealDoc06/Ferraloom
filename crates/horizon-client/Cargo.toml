@@ -40,6 +40,7 @@ xxhash-rust = { version = "0.8.19", features = ["xxh3"] }
 zip = { version = "2", default-features = false, features = ["deflate"] }
 # HTTPS to the Minecraft services (online-mode session join).
 ureq = { version = "2", default-features = false, features = ["tls"] }
+horizon-https = { path = "../horizon-https" }
 unicode-bidi = "0.3.18"
 
 [target.'cfg(unix)'.dependencies]

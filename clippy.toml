@@ -1,0 +1,15 @@
+# Every HTTPS agent comes from horizon_https::agent_builder (hybrid post-quantum TLS on aws-lc-rs): ureq's own
+# constructors use its built-in rustls-on-ring config, which has no ML-KEM.
+disallowed-methods = [
+    { path = "ureq::AgentBuilder::new", reason = "use horizon_https::agent_builder()" },
+    { path = "ureq::agent", reason = "use horizon_https::agent_builder().build()" },
+    { path = "ureq::builder", reason = "use horizon_https::agent_builder()" },
+    { path = "ureq::get", reason = "use horizon_https::agent_builder().build().get()" },
+    { path = "ureq::post", reason = "use horizon_https::agent_builder().build().post()" },
+    { path = "ureq::put", reason = "use horizon_https::agent_builder().build().put()" },
+    { path = "ureq::delete", reason = "use horizon_https::agent_builder().build().delete()" },
+    { path = "ureq::head", reason = "use horizon_https::agent_builder().build().head()" },
+    { path = "ureq::patch", reason = "use horizon_https::agent_builder().build().patch()" },
+    { path = "ureq::request", reason = "use horizon_https::agent_builder().build().request()" },
+    { path = "ureq::request_url", reason = "use horizon_https::agent_builder().build().request_url()" },
+]

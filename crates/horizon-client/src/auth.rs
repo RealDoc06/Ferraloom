@@ -67,7 +67,7 @@ pub fn discovery_url() -> String {
 }
 
 fn agent() -> ureq::Agent {
-    ureq::AgentBuilder::new()
+    horizon_https::agent_builder()
         .timeout(Duration::from_secs(15))
         .user_agent(&format!("Horizon/{}", horizon_core::release::VERSION))
         .build()

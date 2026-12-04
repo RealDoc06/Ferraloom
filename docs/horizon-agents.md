@@ -37,6 +37,7 @@ One workspace (root `Cargo.toml`).
 | `horizon-port-pack` | Porting the data-driven content of Java modpacks ([modpacks.md](modpacks.md)) |
 | `horizon-shader-api` | Horizon's WGSL shader-pack format and its check; only the mod index's optional `shader-packs` feature uses it |
 | `horizon-bots`, `horizon-release-sign`, `xtask` | Load-test bots, signed release checksums, `package-server` |
+| `horizon-https` | The TLS setup every outgoing HTTPS request uses (rustls on aws-lc-rs, X25519MLKEM768 first); `clippy.toml` refuses ureq's own agent constructors |
 
 Other top-level folders: `tools/` (harnesses and dev scripts), `tests/` (Python unit tests: `python3 -m unittest
 discover -s tests`), `mods/horizon/src/test/java/dev/horizonlab/parity/` (Java oracles), `packaging/server/`

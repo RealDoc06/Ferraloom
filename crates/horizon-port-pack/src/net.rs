@@ -50,7 +50,7 @@ fn spec_for(url: &str) -> Option<String> {
 /// must be reached directly.
 pub fn agent(url: &str) -> ureq::Agent {
     keep("port-pack", spec_for(url).as_deref(), |proxy| {
-        let builder = ureq::AgentBuilder::new();
+        let builder = horizon_https::agent_builder();
         match proxy {
             Some(proxy) => builder.proxy(proxy).build(),
             None => builder.build(),
@@ -367,7 +367,7 @@ mod tests {
         for _ in 0..3 {
             keep("kept", None, |_| {
                 built += 1;
-                ureq::AgentBuilder::new().build()
+                horizon_https::agent_builder().build()
             });
         }
         assert_eq!(built, 1, "three requests, one agent");
@@ -375,13 +375,13 @@ mod tests {
         keep("kept", Some("http://127.0.0.1:7890"), |proxy| {
             assert!(proxy.is_some());
             built += 1;
-            ureq::AgentBuilder::new().build()
+            horizon_https::agent_builder().build()
         });
         assert_eq!(built, 2, "a second address needs a second agent");
         set_proxy(Some("http://127.0.0.1:7891".into()));
         keep("kept", Some("http://127.0.0.1:7891"), |_| {
             built += 1;
-            ureq::AgentBuilder::new().build()
+            horizon_https::agent_builder().build()
         });
         assert_eq!(built, 3, "a new setting drops the agents kept before it");
         set_proxy(None);

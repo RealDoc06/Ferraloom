@@ -235,7 +235,9 @@ pub struct Release {
 /// GitHub's API, or a release asset: the body of `url`.
 fn fetch(url: &str) -> Result<Vec<u8>, String> {
     let mut body = Vec::new();
-    ureq::get(url)
+    horizon_https::agent_builder()
+        .build()
+        .get(url)
         .set("Accept", "application/vnd.github+json")
         .set("User-Agent", "horizon-server")
         .call()
@@ -408,7 +410,9 @@ pub fn download(install: &Install, release: &Release) -> Result<PathBuf, String>
     let path = folder.join(&release.asset);
     let part = folder.join(format!("{}.part", release.asset));
     let result = (|| {
-        let mut reader = ureq::get(&release.url)
+        let mut reader = horizon_https::agent_builder()
+            .build()
+            .get(&release.url)
             .set("User-Agent", "horizon-server")
             .call()
             .map_err(|e| format!("downloading {}: {e}", release.asset))?

@@ -14,6 +14,7 @@ serde_json = "1"
 sha1 = "0.10"
 toml = "1.1.6"
 ureq = { version = "2", default-features = false, features = ["tls"] }
+horizon-https = { path = "../horizon-https" }
 zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [lints]
