@@ -321,8 +321,8 @@ file stays exactly as it was, so servers built before the ML-DSA signature keep 
   public keys. While it pins none, Ed25519 alone decides, as before. Once it pins one, a download needs both
   signatures, so forging one takes breaking Ed25519 and ML-DSA. Pin the key only after its secret is set: from
   then on a release without the signature fails in the publish job instead of going out, and servers refuse to
-  install or roll back to a release published without it. Set the secret before the first release so every
-  release carries both.
+  download such a release (`update --version` included; `rollback` to one already installed still works). Set
+  the secret before the first release so every release carries both.
 - The `sign` job runs on `ubuntu-26.04`, whose OpenSSL (3.5) signs with ML-DSA. Without the secret it signs with
   Ed25519 alone and logs `RELEASE_SIGNING_KEY_MLDSA65 is not set`. With the secret and an OpenSSL that can't use
   it, it fails.

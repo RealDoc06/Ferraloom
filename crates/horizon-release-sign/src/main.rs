@@ -11,8 +11,8 @@
 //! every file SHA256SUMS lists with the keys built in from release-keys.txt and
 //! release-keys-mldsa65.txt, or with `--key` and `--mldsa-key` (either replaces both built-in
 //! lists), as `horizon-server update` does. With `--publishing` (release.yml) a release may go out
-//! unsigned, or signed with a key nobody can check yet, only while release-keys.txt lists no key;
-//! once it lists one, anything servers would refuse fails the release.
+//! unsigned, or signed with a key nobody can check yet, only while neither keys file lists a key;
+//! once one does, anything servers would refuse fails the release.
 
 use horizon_release_sign::{
     Keys, PQ_SIGNATURE, PqSigningKey, SIGNATURE, SUMS, Sha256, Signatures, SigningKey, parse_keys,
