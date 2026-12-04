@@ -9,6 +9,9 @@ description = "Signed release checksums: release.yml signs SHA256SUMS, horizon-s
 [dependencies]
 # Ed25519 and SHA-256, already in every build through rustls (ureq's TLS): no new crypto code.
 ring = "0.17"
+# ML-DSA-65 (FIPS 204), the post-quantum half of the hybrid signature: AWS-LC's implementation, the same
+# library rustls uses for TLS here (horizon-https).
+aws-lc-rs = "1.19"
 base64 = "0.22"
 
 [lints]

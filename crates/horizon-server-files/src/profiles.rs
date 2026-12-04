@@ -43,7 +43,7 @@ pub fn resolve(name: &str, online: bool) -> Option<NameAndId> {
 /// `name` (any case), or None when there is none or the services don't
 /// answer (vanilla logs both as "Couldn't find profile with name").
 pub fn find_by_name(discovery: &str, name: &str) -> Option<NameAndId> {
-    let agent = ureq::AgentBuilder::new()
+    let agent = horizon_https::agent_builder()
         .timeout(Duration::from_secs(15))
         .user_agent(&format!("Horizon/{}", horizon_core::release::VERSION))
         .build();
@@ -59,7 +59,7 @@ pub fn find_by_name(discovery: &str, name: &str) -> Option<NameAndId> {
 /// line vanilla logs, after which it has no keys.
 pub fn fetch_profile_key_keys(discovery: &str) -> Result<Vec<RsaPublicKey>, &'static str> {
     const FAILED: &str = "Failed to request Minecraft Services public key";
-    let agent = ureq::AgentBuilder::new()
+    let agent = horizon_https::agent_builder()
         .timeout(Duration::from_secs(15))
         .user_agent(&format!("Horizon/{}", horizon_core::release::VERSION))
         .build();

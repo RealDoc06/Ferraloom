@@ -235,7 +235,9 @@ pub struct Release {
 /// GitHub's API, or a release asset: the body of `url`.
 fn fetch(url: &str) -> Result<Vec<u8>, String> {
     let mut body = Vec::new();
-    ureq::get(url)
+    horizon_https::agent_builder()
+        .build()
+        .get(url)
         .set("Accept", "application/vnd.github+json")
         .set("User-Agent", "horizon-server")
         .call()
@@ -266,13 +268,13 @@ pub fn release(tag: Option<&str>) -> Result<Release, String> {
 }
 
 /// The archive for this computer in a release's JSON, with the SHA-256 the release's SHA256SUMS
-/// gives for it, once its signature checks with one of `keys` (docs/security.md). A release from
-/// before signing gets the SHA-256 pinned for it (legacy-releases.txt); any other release that
-/// isn't signed, or not by Horizon's key, is refused.
+/// gives for it, once its signatures check with `keys` (docs/security.md): Ed25519, and ML-DSA-65
+/// too once a key for it is pinned. A release from before signing gets the SHA-256 pinned for it
+/// (legacy-releases.txt); any other release that isn't signed, or not by Horizon's keys, is refused.
 fn pick(
     release: &Value,
     fetch: impl Fn(&str) -> Result<Vec<u8>, String>,
-    keys: &[horizon_release_sign::PublicKey],
+    keys: &horizon_release_sign::Keys,
 ) -> Result<Release, String> {
     let tag = release["tag_name"]
         .as_str()
@@ -309,15 +311,20 @@ fn pick(
         }
     };
     let sums = attached(horizon_release_sign::SUMS)?;
-    let signature = attached(horizon_release_sign::SIGNATURE)?
-        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
-    let sha256 = horizon_release_sign::signed_digest(
-        tag,
-        name,
-        sums.as_deref(),
-        signature.as_deref(),
-        keys,
-    )?;
+    let text = |file: &str| -> Result<Option<String>, String> {
+        Ok(attached(file)?.map(|bytes| String::from_utf8_lossy(&bytes).into_owned()))
+    };
+    let ed25519 = text(horizon_release_sign::SIGNATURE)?;
+    // Read only once a key can check it: until then the Ed25519 signature alone decides.
+    let ml_dsa_65 = match keys.ml_dsa_65.is_empty() {
+        true => None,
+        false => text(horizon_release_sign::PQ_SIGNATURE)?,
+    };
+    let signatures = horizon_release_sign::Signatures {
+        ed25519: ed25519.as_deref(),
+        ml_dsa_65: ml_dsa_65.as_deref(),
+    };
+    let sha256 = horizon_release_sign::signed_digest(tag, name, sums.as_deref(), signatures, keys)?;
     Ok(Release {
         tag: tag.to_owned(),
         asset: name.to_owned(),
@@ -408,7 +415,9 @@ pub fn download(install: &Install, release: &Release) -> Result<PathBuf, String>
     let path = folder.join(&release.asset);
     let part = folder.join(format!("{}.part", release.asset));
     let result = (|| {
-        let mut reader = ureq::get(&release.url)
+        let mut reader = horizon_https::agent_builder()
+            .build()
+            .get(&release.url)
             .set("User-Agent", "horizon-server")
             .call()
             .map_err(|e| format!("downloading {}: {e}", release.asset))?
@@ -881,7 +890,7 @@ mod tests {
         // With no key in release-keys.txt every update after the pinned releases would be refused:
         // this fails until the release environment's public key is listed (docs/security.md).
         assert!(
-            !horizon_release_sign::trusted_keys().is_empty(),
+            !horizon_release_sign::trusted_keys().ed25519.is_empty(),
             "crates/horizon-release-sign/release-keys.txt lists no key"
         );
     }
@@ -893,25 +902,37 @@ mod tests {
                 .expect("v2026.10.19 is from before signing and has every platform's archive");
             let old = json!({ "tag_name": "v2026.10.19", "assets": [{ "name": first, "browser_download_url": "u" }] });
             let nothing = |_: &str| -> Result<Vec<u8>, String> { Err("404".into()) };
-            assert_eq!(pick(&old, nothing, &[]).unwrap().sha256, pinned);
+            let keys = horizon_release_sign::Keys::default();
+            assert_eq!(pick(&old, nothing, &keys).unwrap().sha256, pinned);
         }
     }
 
     #[test]
     fn the_archive_for_this_computer_is_picked_with_its_signed_digest() {
-        use horizon_release_sign::{SigningKey, sha256_hex, sums_file};
+        use horizon_release_sign::{Keys, PqSigningKey, SigningKey, sha256_hex, sums_file};
         let asset = |name: &str| json!({ "name": name, "browser_download_url": format!("https://example.invalid/{name}") });
         let (key, _) = SigningKey::generate().unwrap();
+        let (pq, _) = PqSigningKey::generate().unwrap();
+        let only = |key: &SigningKey| Keys {
+            ed25519: vec![key.public()],
+            ml_dsa_65: Vec::new(),
+        };
+        let hybrid = Keys {
+            ed25519: vec![key.public()],
+            ml_dsa_65: vec![pq.public()],
+        };
         let listed: Vec<(String, String)> = ASSETS
             .iter()
             .map(|n| (n.to_string(), sha256_hex(n.as_bytes())))
             .collect();
         let sums = sums_file(&listed);
         let signature = key.sign("v2099.01.01", sums.as_bytes());
+        let pq_signature = pq.sign("v2099.01.01", sums.as_bytes());
         let files = |url: &str| -> Result<Vec<u8>, String> {
             match url.rsplit('/').next() {
                 Some("SHA256SUMS") => Ok(sums.clone().into_bytes()),
                 Some("SHA256SUMS.sig") => Ok(signature.clone().into_bytes()),
+                Some("SHA256SUMS.mldsa65.sig") => Ok(pq_signature.clone().into_bytes()),
                 _ => Err("404".into()),
             }
         };
@@ -921,30 +942,39 @@ mod tests {
             "assets": names.chain(["SHA256SUMS", "SHA256SUMS.sig"]).map(asset).collect::<Vec<_>>(),
         });
         if let Some(first) = ASSETS.first() {
-            let picked = pick(&signed, files, &[key.public()]).unwrap();
+            let picked = pick(&signed, files, &only(&key)).unwrap();
             assert_eq!(picked.tag, "v2099.01.01");
             // The most specific archive (Linux: the server build), even when listed last.
             assert_eq!(picked.asset, *first);
             assert_eq!(picked.sha256, sha256_hex(first.as_bytes()));
             // Signed by another key, or not signed at all: refused.
             let (other, _) = SigningKey::generate().unwrap();
-            assert!(pick(&signed, files, &[other.public()]).is_err());
+            assert!(pick(&signed, files, &only(&other)).is_err());
             let unsigned = json!({ "tag_name": "v1", "assets": [asset(first)] });
             assert!(
-                pick(&unsigned, files, &[key.public()])
+                pick(&unsigned, files, &only(&key))
                     .unwrap_err()
                     .contains("not signed")
             );
             // The same signed list under another tag: refused.
             let mut replayed = signed.clone();
             replayed["tag_name"] = json!("v2099.01.02");
-            assert!(pick(&replayed, files, &[key.public()]).is_err());
+            assert!(pick(&replayed, files, &only(&key)).is_err());
+            // An ML-DSA-65 key pinned: the release needs SHA256SUMS.mldsa65.sig as well.
+            assert!(pick(&signed, files, &hybrid).is_err());
+            let mut hybrid_signed = signed.clone();
+            hybrid_signed["assets"]
+                .as_array_mut()
+                .unwrap()
+                .push(asset("SHA256SUMS.mldsa65.sig"));
+            let picked = pick(&hybrid_signed, files, &hybrid).unwrap();
+            assert_eq!(picked.sha256, sha256_hex(first.as_bytes()));
         }
         assert!(
             pick(
                 &json!({ "tag_name": "v1", "assets": [asset("other.zip")] }),
                 files,
-                &[]
+                &Keys::default()
             )
             .unwrap_err()
             .contains("no archive for this computer")

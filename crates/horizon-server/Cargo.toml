@@ -20,6 +20,7 @@ toml_edit = "0.25"
 horizon-release-sign = { path = "../horizon-release-sign" }
 sha2 = "0.10"
 ureq = { version = "2", default-features = false, features = ["tls"] }
+horizon-https = { path = "../horizon-https" }
 # Backups: one zip anyone can open, Windows included.
 zip = { version = "2", default-features = false, features = ["deflate"] }
 

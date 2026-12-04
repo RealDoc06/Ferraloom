@@ -23,6 +23,7 @@ members = [
     "crates/horizon-port-pack",
     "crates/horizon-shader-api",
     "crates/horizon-release-sign",
+    "crates/horizon-https",
     "crates/horizon-mod-sdk/examples/coords-hud",
     "crates/horizon-mod-sdk/examples/predator-missile",
     "crates/horizon-mod-sdk/examples/welcome",

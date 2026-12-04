@@ -1,5 +1,5 @@
 //! The release steps as release.yml runs them: `sums`, tools/ci/sign_release.sh (OpenSSL), `verify`.
-use horizon_release_sign::{SIGNATURE, SUMS, SigningKey, trusted_keys};
+use horizon_release_sign::{PQ_SIGNATURE, PqSigningKey, SIGNATURE, SUMS, SigningKey, trusted_keys};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -59,6 +59,14 @@ fn openssl() -> Option<String> {
     .map(String::from)
 }
 
+/// Whether that OpenSSL signs with ML-DSA-65 (3.5 and later).
+fn openssl_has_ml_dsa(openssl: &str) -> bool {
+    Command::new(openssl)
+        .args(["list", "-signature-algorithms"])
+        .output()
+        .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("ML-DSA-65"))
+}
+
 fn sign_script(dir: &Path, env: &[(&str, &str)]) -> Output {
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/ci/sign_release.sh");
     let mut cmd = Command::new("bash");
@@ -67,7 +75,8 @@ fn sign_script(dir: &Path, env: &[(&str, &str)]) -> Output {
         .arg(dir.join("horizon-linux-x86_64.tar.gz"))
         .arg(dir.join("horizon-windows-x64.zip"))
         .env_remove("RELEASE_SIGNING_KEY")
-        .env_remove("RELEASE_SIGNING_KEY_NEXT");
+        .env_remove("RELEASE_SIGNING_KEY_NEXT")
+        .env_remove("RELEASE_SIGNING_KEY_MLDSA65");
     cmd.env("OPENSSL", openssl().unwrap());
     for (k, v) in env {
         cmd.env(k, v);
@@ -98,9 +107,17 @@ fn unsigned_releases_go_out_only_until_a_key_is_listed() {
     let dir = folder("unsigned");
     assert_eq!(
         verify(&dir, &["--publishing"]).status.success(),
-        trusted_keys().is_empty()
+        trusted_keys().ed25519.is_empty() && trusted_keys().ml_dsa_65.is_empty()
     );
     assert!(!verify(&dir, &[]).status.success());
+    // An ML-DSA key alone is still a listed key: no unsigned release goes out past it.
+    let (pq, _) = PqSigningKey::generate().unwrap();
+    let pq = pq.public_base64();
+    assert!(
+        !verify(&dir, &["--publishing", "--mldsa-key", &pq])
+            .status
+            .success()
+    );
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -121,6 +138,16 @@ fn the_openssl_script_signs_what_the_launcher_checks() {
     );
     let key = std::fs::read_to_string(dir.join("ephemeral.pub")).unwrap();
     assert!(verify(&dir, &["--key", key.trim()]).status.success());
+    let ml_dsa = openssl_has_ml_dsa(&openssl().unwrap());
+    if ml_dsa {
+        let pq = std::fs::read_to_string(dir.join("ephemeral-mldsa65.pub")).unwrap();
+        let both = verify(&dir, &["--key", key.trim(), "--mldsa-key", pq.trim()]);
+        assert!(
+            both.status.success(),
+            "{}",
+            String::from_utf8_lossy(&both.stderr)
+        );
+    }
     std::fs::remove_dir_all(dir).unwrap();
 
     // A release: both secrets (rotating), as keygen makes them; each signature line checks alone.
@@ -141,6 +168,12 @@ fn the_openssl_script_signs_what_the_launcher_checks() {
     );
     assert!(out.status.success(), "{printed}");
     assert!(!printed.contains(&old_secret) && !printed.contains(&new_secret));
+    // No ML-DSA secret: Ed25519 alone, and the log says so.
+    assert!(
+        printed.contains("RELEASE_SIGNING_KEY_MLDSA65 is not set"),
+        "{printed}"
+    );
+    assert!(!dir.join(PQ_SIGNATURE).exists());
     assert_eq!(
         std::fs::read_to_string(dir.join(SIGNATURE))
             .unwrap()
@@ -165,6 +198,53 @@ fn the_openssl_script_signs_what_the_launcher_checks() {
             .success()
     );
     std::fs::remove_dir_all(dir).unwrap();
+
+    // The ML-DSA-65 secret as keygen makes it (aws-lc-rs's PKCS#8), signed by OpenSSL: both checked.
+    if !ml_dsa {
+        eprintln!(
+            "this OpenSSL has no ML-DSA-65: the hybrid signature is tested with OpenSSL 3.5+"
+        );
+        return;
+    }
+    let dir = folder("hybrid");
+    let (pq, pq_secret) = PqSigningKey::generate().unwrap();
+    let out = sign_script(
+        &dir,
+        &[
+            ("RELEASE_SIGNING_KEY", &old_secret),
+            ("RELEASE_SIGNING_KEY_MLDSA65", &pq_secret),
+        ],
+    );
+    let printed = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(out.status.success(), "{printed}");
+    assert!(!printed.contains(&pq_secret));
+    let (ed25519, ml_dsa_65) = (old.public_base64(), pq.public_base64());
+    let both = ["--key", ed25519.as_str(), "--mldsa-key", ml_dsa_65.as_str()];
+    let checked = verify(&dir, &both);
+    assert!(
+        checked.status.success(),
+        "{}",
+        String::from_utf8_lossy(&checked.stderr)
+    );
+    // The Ed25519 file is what it always was: shipped launchers read only it.
+    assert_eq!(
+        std::fs::read_to_string(dir.join(SIGNATURE))
+            .unwrap()
+            .lines()
+            .count(),
+        1
+    );
+    // A tampered ML-DSA signature fails; without a pinned ML-DSA key it isn't read.
+    let line = std::fs::read_to_string(dir.join(PQ_SIGNATURE)).unwrap();
+    let flipped = if line.starts_with('A') { "B" } else { "A" };
+    std::fs::write(dir.join(PQ_SIGNATURE), format!("{flipped}{}", &line[1..])).unwrap();
+    assert!(!verify(&dir, &both).status.success());
+    assert!(verify(&dir, &["--key", &ed25519]).status.success());
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -178,5 +258,9 @@ fn keygen_writes_the_secret_to_a_pipe_and_the_public_key_to_a_file() {
         std::fs::read_to_string(&public).unwrap().trim(),
         key.public_base64()
     );
+    let out = tool(&["keygen", "--mldsa65", "--public-out"], &[&public]);
+    assert!(out.status.success());
+    let pq = std::fs::read_to_string(&public).unwrap();
+    assert_eq!(horizon_release_sign::parse_pq_keys(&pq).unwrap().len(), 1);
     std::fs::remove_dir_all(dir).unwrap();
 }
